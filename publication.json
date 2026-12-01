@@ -12,7 +12,7 @@
     "metadataSource": "starhermit.txt",
     "createdAt": "2026-08-17T16:36:04.115434+00:00",
     "coverArtSource": "manifest",
-    "coverArtUpdatedAt": "2026-11-28T15:50:41.869879+00:00",
+    "coverArtUpdatedAt": "2026-12-01T22:39:38.241657+00:00",
     "submittedByUserId": "2712e04e-461b-4d23-81ae-e40b429128a8",
     "submittedByUsername": "starhermit",
     "hosting": {
@@ -22,9 +22,9 @@
       "pinnedCommitSha": null,
       "deployedCommitSha": null,
       "deployError": null,
-      "deployedAt": "2026-11-28T15:50:41.859983+00:00",
+      "deployedAt": "2026-12-01T22:39:38.230721+00:00",
       "externalLaunchUrl": null,
-      "engineVersion": "1.53.0",
+      "engineVersion": "1.55.0",
       "deployWarning": null
     },
     "description": "Rotate a three-dimensional block sculpture and release arrow-marked cubes when their paths are clear.",
@@ -36,19 +36,19 @@
     "links": [],
     "isDisabled": false
   },
-  "publishedAt": "2026-11-28T15:50:42.110Z",
-  "sourceCommit": "37314f9cefa76f15be52f0ef505a046c83ffd935",
-  "bytesReceived": 2338849,
-  "archiveSha256": "3d63c03281fa14a9500c687782440400831fd4a4ccd87d8f7538bce8dddc23e6",
+  "publishedAt": "2026-12-01T22:39:38.335Z",
+  "sourceCommit": "3f4f02ac5d62017f077dfa983462504fa036e4ee",
+  "bytesReceived": 2337512,
+  "archiveSha256": "f7b383354a303aeca6a8d5d3193dd751f129ebf9901e29583568d45cf62d7cac",
   "indexSha256": "4d9768bd12f7ac8d84930bb1f6a70a1e8ee41587b42a33356f87d74c68d328f8",
   "result": {
     "clientPublished": true,
     "serverImageLoaded": false,
     "imageDigest": null,
-    "bytesReceived": 2338849,
+    "bytesReceived": 2337512,
     "mode": "replace",
     "filesRemoved": 0,
-    "engineVersion": "1.53.0",
+    "engineVersion": "1.55.0",
     "deployWarning": null
   },
   "liveVerification": {
