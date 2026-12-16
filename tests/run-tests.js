@@ -11,7 +11,7 @@ import { rm } from 'node:fs/promises';
 import {
   createState, applyCommand, legalActions, explainRelease, remainingArrows,
   solveGreedy, hintAction, serialize, deserialize, migrate, stateHash,
-  canonicalJSON, firstCubeOnRay, rayCells, TERMINAL, DIRS, STATE_VERSION,
+  canonicalJSON, firstCubeOnRay, rayCells, freedByRelease, TERMINAL, DIRS, STATE_VERSION,
 } from '../js/rules/engine.js';
 import { Rng, hashSeed, cyrb53, makeStreams } from '../js/rules/rng.js';
 import { computeScore, starsFor, compareResults, SCORE } from '../js/rules/scoring.js';
@@ -23,6 +23,7 @@ import { LESSONS } from '../js/content/tutorials.js';
 import { CHALLENGES, challengeLimits } from '../js/content/challenges.js';
 import { THEMES, themeById, unlockedThemes } from '../js/content/themes.js';
 import { ACHIEVEMENTS, evaluateAchievements } from '../js/content/achievements.js';
+import { FOLDED_COUNT, foldedLevel } from '../js/content/folded.js';
 import { readFileSync } from 'node:fs';
 
 // ---------- tiny framework ----------
@@ -70,6 +71,62 @@ function applyOk(state, command) {
   if (r.error) throw new Error('unexpected error: ' + r.error.code);
   return r;
 }
+
+describe('folded cube');
+
+test('A folds over the front edge and meets B on the right face', () => {
+  const state = createState({ level: foldedLevel(), mode: 'folded' });
+  const a = state.cubes.find(c => c.id === 'A');
+  const trace = rayCells(state, a);
+  eq(trace.blockedBy, 'B');
+  ok(trace.points[1][0] > 3 && trace.points[1][2] > 3, 'path follows the outside of the seam');
+  eq(explainRelease(state, 'A').by, 'B');
+  ok(!legalActions(state).some(a => a.cubeId === 'A'));
+});
+
+test('preview is read-only and announces only newly freed arrows', () => {
+  const state = createState({ level: foldedLevel(), mode: 'folded' });
+  const before = stateHash(state);
+  eq(freedByRelease(state, 'C').join(','), 'B');
+  eq(freedByRelease(state, 'D').length, 0);
+  eq(freedByRelease(state, 'A').length, 0);
+  eq(stateHash(state), before, 'preview must preserve every replay field');
+  const after = applyOk(state, cmd('release', { cubeId: 'C' })).state;
+  eq(freedByRelease(after, 'B').join(','), 'A');
+});
+
+test('a confirmed blocker restores the original cube once and keeps replay order', () => {
+  const level = foldedLevel();
+  const s = new GameSession({ level, mode: 'folded', seed: level.seed, allowUndo: false, tools: { hint: true, undo: false }, now: () => 0 });
+  const initial = JSON.stringify(s.state.cubes);
+  s.dispatch('release', { cubeId: 'D' });
+  eq(s.state.cubes.length, 6);
+  const result = s.dispatch('release', { cubeId: 'A' });
+  eq(result.events.filter(e => e.type === 'surface-reset').length, 1);
+  eq(s.state.tick, 2);
+  eq(s.state.stats.taps, 0);
+  eq(s.state.stats.released, 0);
+  eq(s.state.stats.invalid, 1);
+  eq(s.state.surface.resets, 1);
+  eq(JSON.stringify(s.state.cubes), initial);
+  eq(s.state.status, 'active');
+  const resumed = GameSession.restore(s.snapshot(), { now: () => 0 });
+  eq(stateHash(resumed.state), stateHash(s.state));
+  eq(resumed.allowUndo, false);
+  ok(!resumed.undo());
+  for (const id of ['C', 'B', 'A']) ok(resumed.dispatch('release', { cubeId: id }).ok);
+  eq(resumed.state.cubes.length, 4);
+});
+
+test('each authored folded board spans six faces and clears through real legal commands', () => {
+  for (let n = 0; n < FOLDED_COUNT; n++) {
+    const level = foldedLevel(n);
+    const state = createState({ level, mode: 'folded' });
+    eq(new Set(state.cubes.map(c => c.face)).size, 6);
+    ok(state.cubes.length >= [7, 23, 43][n], `board ${n + 1} generated ${state.cubes.length} arrows`);
+    eq(solveGreedy(state)?.length, state.cubes.length);
+  }
+});
 
 // ===========================================================================
 describe('rng');

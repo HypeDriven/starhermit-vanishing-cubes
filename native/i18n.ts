@@ -106,6 +106,7 @@ export function levelName(level: { id: string; name: string } | null): string {
   if (!level) return "";
   const id = String(level.id || "");
   let m: RegExpExecArray | null;
+  if ((m = /^folded-(\d+)$/.exec(id))) return T("foldedBoard", { n: m[1]! });
   if ((m = /^lesson-(t\d+)$/.exec(id))) return tn("lessons", m[1]!, level.name);
   if ((m = /^practice-(easy|medium|hard)/.exec(id))) return T("practiceName", { level: T("diff_" + m[1]) });
   if ((m = /^daily-(.+)$/.exec(id))) return T("dailyName", { date: m[1]! });

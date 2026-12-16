@@ -1,0 +1,30 @@
+# viewport 390x844
+ready
+until 360 =Folded Cube
+touch =Folded Cube
+until 120 =Folded Cube 1
+touch =Folded Cube 1
+until 150 =Board list
+frames 90
+touch =Board list
+until 100 Cube A at
+touch Cube A at
+until 100 =Confirm release
+expect Path blocked by cube B.
+save folded-blocker
+touch =Confirm release
+until 100 Blocked by B. Cube reset.
+touch =Board list
+until 100 Cube C at
+touch Cube C at
+until 100 Frees B
+save folded-chain
+touch =Confirm release
+until 100 =Board list
+touch =Board list
+until 100 Cube B at
+touch Cube B at
+until 100 Frees A
+touch =Confirm release
+until 100 =Board list
+save folded-after-release

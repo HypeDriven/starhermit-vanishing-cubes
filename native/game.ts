@@ -18,20 +18,23 @@ import * as ThemesJs from "../js/content/themes.js";
 import * as AchievementsJs from "../js/content/achievements.js";
 import * as GeneratedJs from "../js/content/generated.js";
 import * as MigrateJs from "../js/migrate.js";
+import { FOLDED_COUNT, foldedLevel as makeFoldedLevel } from "../js/content/folded.js";
 
 export type Vec3i = [number, number, number];
-export interface Cube { id: string; pos: Vec3i; dir: number; kind: "arrow" | "stone" | "core"; lock: { keyId: string; open?: boolean } | null }
+export interface Cube { id: string; pos: Vec3i; dir: number; face?: number; kind: "arrow" | "stone" | "core"; lock: { keyId: string; open?: boolean } | null }
 export interface Par { taps: number; rotations: number; timeMs: number }
 export interface Level {
   id: string; version?: number; name: string; chapter?: number; theme?: string; mechanics: string[]; tip?: string; mastery?: boolean;
   seed: string | number; cubes: Cube[]; par: Par;
+  surface?: { size: number };
 }
 export interface State {
   mode: string; seed: string; levelId: string; tick: number; status: "active" | "complete" | "failed"; terminalReason: string | null;
   cubes: Cube[]; stats: { taps: number; rotations: number; invalid: number; released: number };
   limits: { moves: number | null; timeMs: number | null }; elapsedMs: number;
+  surface?: { size: number; resets: number };
 }
-export interface RulesEvent { type: string; cubeId?: string; pos?: Vec3i; dir?: number; reason?: string; keyId?: string; by?: string; byStone?: boolean; message?: string }
+export interface RulesEvent { type: string; cubeId?: string; pos?: Vec3i; dir?: number; face?: number; path?: Vec3i[]; reason?: string; keyId?: string; by?: string; byStone?: boolean; message?: string }
 export interface Explain { ok: boolean; reason?: string; keyId?: string; by?: string; byStone?: boolean; message?: string }
 export interface Components { release: number; completion: number; tapEfficiency: number; rotationEfficiency: number; timeBonus: number; invalidPenalty: number }
 export interface ResultEnvelope {
@@ -62,9 +65,12 @@ export interface Achievement { key: string; name: string; desc: string }
 interface EngineApi {
   DIRS: readonly Vec3i[]; DIR_NAMES: readonly string[];
   legalActions(s: State): { cubeId: string }[]; explainRelease(s: State, id: string): Explain; remainingArrows(s: State): number;
-  rayCells(s: State, c: Cube, max: number): { cells: Vec3i[]; blockedBy: string | null };
+  rayCells(s: State, c: Cube, max: number): { cells: Vec3i[]; blockedBy: string | null; points?: Vec3i[] };
+  freedByRelease(s: State, id: string): string[];
 }
 export const Engine = EngineJs as unknown as EngineApi;
+export { FOLDED_COUNT };
+export const foldedLevel = makeFoldedLevel as unknown as (index: number) => Level;
 export const generateLevel = (GeneratorJs as unknown as { generateLevel(d: LevelDef): Level }).generateLevel;
 export const RngClass = (RngJs as unknown as { Rng: new (seed: string) => { next(): number; int(n: number): number } }).Rng;
 export const SessionClass = (SessionJs as unknown as {

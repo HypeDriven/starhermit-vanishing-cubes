@@ -23,6 +23,7 @@ const SFX: Record<string, string> = {
   "star-1": "star-rating-1", "star-2": "star-rating-2", "star-3": "star-rating-3", "level-win": "level-win", "chapter-complete": "chapter-complete",
   "new-record": "new-record", "tutorial-done": "tutorial-step-done",
 };
+export const sfxPaths = [...new Set(Object.values(SFX))].map((name) => `sfx/${name}.opus`);
 const UI_SOUNDS = new Set(["ui", "hover", "confirm", "back", "error", "modal-open", "panel-close", "toast", "toggle", "menu-open", "settings-saved", "pause", "resume"]);
 // audio.js caption(key, text): the cue keys that showed a caption
 const CAPTIONED = new Set(["tap", "release", "invalid", "unlock", "complete", "failed", "achievement", "round-start", "undo", "hint", "timer-warning",

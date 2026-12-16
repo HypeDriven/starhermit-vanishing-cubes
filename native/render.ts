@@ -23,7 +23,7 @@
 //
 // Differences: the sky's GLSL is WGSL; canvases are OffscreenCanvas.
 import {
-  ACESFilmicToneMapping, BackSide, BoxGeometry, BufferAttribute, BufferGeometry, CanvasTexture, CircleGeometry, Color, ConeGeometry, DirectionalLight, DoubleSide, EdgesGeometry, ExtrudeGeometry, FogExp2, Group, HemisphereLight, InstancedMesh, LineBasicMaterial, LineSegments, Matrix4, Mesh, MeshBasicMaterial, MeshLambertMaterial, MeshPhysicalMaterial, MeshStandardMaterial, OctahedronGeometry, PMREMGenerator, PerspectiveCamera, Points, PointsMaterial, Quaternion, Raycaster, RepeatWrapping, RingGeometry, RoomEnvironment, SRGBColorSpace, ShaderMaterial, Shape, SphereGeometry, TorusGeometry, Vector2, Vector3, pointerToNdc, renderer, scene, type Material, type Texture,
+  ACESFilmicToneMapping, BackSide, BoxGeometry, BufferAttribute, BufferGeometry, CanvasTexture, CircleGeometry, Color, ConeGeometry, CylinderGeometry, DirectionalLight, DoubleSide, EdgesGeometry, ExtrudeGeometry, FogExp2, Group, HemisphereLight, InstancedMesh, LineBasicMaterial, LineSegments, Matrix4, Mesh, MeshBasicMaterial, MeshLambertMaterial, MeshPhysicalMaterial, MeshStandardMaterial, OctahedronGeometry, PMREMGenerator, PerspectiveCamera, Points, PointsMaterial, Quaternion, Raycaster, RepeatWrapping, RingGeometry, RoomEnvironment, SRGBColorSpace, ShaderMaterial, Shape, SphereGeometry, TorusGeometry, Vector2, Vector3, pointerToNdc, renderer, scene, type Material, type Texture,
 } from "starhermit:scene";
 import { GPUParticleEmitter } from "starhermit:particles";
 import { OffscreenCanvas } from "starhermit:canvas";
@@ -63,7 +63,7 @@ function frameExtent(extent: number): void {
 /** camera.js rotate (drag radians). */
 export function rotate(dTheta: number, dPhi: number): void {
   rig.theta.goal += dTheta;
-  rig.phi.goal = Math.max(FRAME.minPhi, Math.min(FRAME.maxPhi, rig.phi.goal + dPhi));
+  rig.phi.goal = Math.max(FRAME.minPhi, Math.min(board?.surface ? Math.PI - FRAME.minPhi : FRAME.maxPhi, rig.phi.goal + dPhi));
   rig.dragAccum += Math.abs(dTheta) + Math.abs(dPhi);
 }
 /** True when accumulated drag crosses one scored camera rotation (~60°). */
@@ -73,6 +73,18 @@ export function consumeRotationCredit(): boolean {
 }
 export function quarter(sign: number): void { rig.theta.goal += (Math.PI / 2) * sign; }
 export function resetCamera(): void { rig.theta.goal = FRAME.theta0; rig.phi.goal = FRAME.phi0; }
+export function focusFace(face: number, dir: number, freedFace?: number): void {
+  const n = DIRS[face]!, d = DIRS[dir]!;
+  const side = new Vector3(...n).addScaledVector(new Vector3(...d), 0.62);
+  if (freedFace != null && (freedFace >> 1) !== (face >> 1) && (freedFace >> 1) !== (dir >> 1)) {
+    side.addScaledVector(new Vector3(...DIRS[freedFace]!), 0.68);
+  }
+  side.normalize();
+  const target = Math.atan2(side.x, side.z);
+  const turn = 2 * Math.PI;
+  rig.theta.goal = target + Math.round((rig.theta.x - target) / turn) * turn;
+  rig.phi.goal = Math.max(FRAME.minPhi, Math.min(Math.PI - FRAME.minPhi, Math.acos(side.y)));
+}
 function applyRig(): void {
   const s = Math.sin(rig.phi.x);
   camera.position.set(rig.radius.x * s * Math.sin(rig.theta.x), rig.radius.x * Math.cos(rig.phi.x), rig.radius.x * s * Math.cos(rig.theta.x));
@@ -460,19 +472,53 @@ function writeMotes(): void {
 }
 
 // ---------------------------------------------------------------- cubeviews.js
-interface Rec { id: string; kind: "arrow" | "stone" | "core" | "ghost"; slot: number; pos: Vec3i; dir: number; locked?: boolean; isKey?: boolean }
+interface Rec { id: string; kind: "arrow" | "stone" | "core" | "ghost"; slot: number; pos: Vec3i; dir: number; face?: number; locked?: boolean; isKey?: boolean }
 interface Board {
   geo: BufferGeometry; arrowMat: Material; stoneMat: Material; coreMat: Material; chevMat: Material; bandMat: Material;
   arrow: InstancedMesh; stone: InstancedMesh; core: InstancedMesh; chev: InstancedMesh; band: InstancedMesh; dots: InstancedMesh;
   dotMat: MeshBasicMaterial; outline: LineSegments; ring: Mesh; group: Group;
   records: Map<string, Rec>; arrowSlots: string[]; stoneSlots: string[]; coreSlots: string[];
-  flyouts: { id: string; pos: Vec3i; dir: number; t: number; dur: number; slot: number }[];
+  flyouts: { id: string; pos: Vec3i; dir: number; face?: number; path?: Vec3i[]; t: number; dur: number; slot: number }[];
   flashes: Map<string, { t: number; dur: number }>; shakes: Map<string, { t: number; dur: number }>;
   hoverId: string | null; selectedId: string | null; time: number; theme: Theme; extent: number; lookKey: string;
+  surface: Mesh | null; path: InstancedMesh | null; blocker: string | null; freed: Set<string>;
 }
 let board: Board | null = null;
 const Y_AXIS = new Vector3(0, 1, 0);
 const tMat = new Matrix4(), tPos = new Vector3(), tQuat = new Quaternion(), tScale = new Vector3(), tDir = new Vector3(), tOff = new Vector3();
+const tBasis = new Matrix4(), tNormal = new Vector3(), tRight = new Vector3();
+
+function surfaceShell(size: number, theme: Theme): Mesh {
+  const shell = new Mesh(new BoxGeometry(2 * size * SPACING, 2 * size * SPACING, 2 * size * SPACING),
+    new MeshLambertMaterial({ color: hexColor(theme.env.structure).multiplyScalar(0.72) }));
+  shell.castShadow = true;
+  shell.receiveShadow = true;
+  const lines: number[] = [];
+  for (const face of DIRS) {
+    const axis = face.findIndex(n => n !== 0);
+    for (let coordinate = 2 - size; coordinate < size; coordinate += 2) {
+      for (const across of [false, true]) {
+        for (const end of [-size, size]) {
+          const point = across ? [end, coordinate] : [coordinate, end];
+          point.splice(axis, 0, face[axis]! * (size + 0.013));
+          lines.push(...point.map(n => n * SPACING));
+        }
+      }
+    }
+  }
+  const gridGeo = new BufferGeometry();
+  gridGeo.setAttribute("position", new BufferAttribute(new Float32Array(lines), 3));
+  shell.add(new LineSegments(gridGeo, new LineBasicMaterial({ color: hexColor(theme.cube.chevron), transparent: true, opacity: 0.5 })));
+  return shell;
+}
+
+function faceArrowGeometry(): BufferGeometry {
+  const shape = new Shape();
+  shape.moveTo(0, 0.56); shape.lineTo(0.46, 0.03); shape.lineTo(0.17, 0.03);
+  shape.lineTo(0.17, -0.48); shape.lineTo(-0.17, -0.48); shape.lineTo(-0.17, 0.03);
+  shape.lineTo(-0.46, 0.03); shape.closePath();
+  return new ExtrudeGeometry(shape, { depth: 0.025, bevelEnabled: false });
+}
 function cubeMaterials(t: Theme): Pick<Board, "arrowMat" | "stoneMat" | "coreMat" | "chevMat" | "bandMat"> {
   const B = look!.budget, kind = B.material, px = B.texture, detailed = look!.detailed, coat = look!.reflections;
   const mat = (p: Record<string, unknown>, glossy: boolean): Material => {
@@ -512,6 +558,7 @@ export function clearBoard(): void {
 /** scene.js buildBoard: the cube views for a fresh state, the camera fitted and the shadow box sized. */
 export function buildBoard(state: State, t: Theme): void {
   clearBoard();
+  envGroup.visible = !state.surface;
   const geo = roundedBoxGeometry(0.92, 0.14, look!.detailed, look!.budget.bevel);
   const mats = cubeMaterials(t);
   const inst = (m: Material, n: number, cast: boolean, recv: boolean): InstancedMesh => {
@@ -519,8 +566,7 @@ export function buildBoard(state: State, t: Theme): void {
     im.castShadow = cast; im.receiveShadow = recv; im.count = 0; im.frustumCulled = false;
     return im;
   };
-  const chevGeo = new ConeGeometry(0.2, 0.3, 4);
-  chevGeo.rotateY(Math.PI / 4);
+  const chevGeo = state.surface ? faceArrowGeometry() : new ConeGeometry(0.2, 0.3, 4).rotateY(Math.PI / 4);
   const chev = new InstancedMesh(chevGeo, mats.chevMat, MAX_ARROWS);
   chev.count = 0; chev.frustumCulled = false;
   const band = new InstancedMesh(new BoxGeometry(1.1, 0.16, 1.1), mats.bandMat, 40);
@@ -533,10 +579,17 @@ export function buildBoard(state: State, t: Theme): void {
   const ring = new Mesh(new RingGeometry(0.42, 0.52, 32), new MeshBasicMaterial({ color: hexColor(t.cube.path), transparent: true, opacity: 0.85, side: DoubleSide }));
   ring.visible = false;
   const group = new Group();
+  const surface = state.surface ? surfaceShell(state.surface.size, t) : null;
+  const path = surface ? new InstancedMesh(new CylinderGeometry(0.065, 0.065, 1, 8), dotMat, MAX_PATH_DOTS) : null;
+  if (surface && path) {
+    path.count = 0; path.frustumCulled = false;
+    group.add(surface, path);
+  }
   const b: Board = {
     geo, ...mats, arrow: inst(mats.arrowMat, MAX_ARROWS, true, true), stone: inst(mats.stoneMat, MAX_STONES, true, true), core: inst(mats.coreMat, 8, true, false),
     chev, band, dots, dotMat, outline, ring, group, records: new Map(), arrowSlots: [], stoneSlots: [], coreSlots: [],
     flyouts: [], flashes: new Map(), shakes: new Map(), hoverId: null, selectedId: null, time: 0, theme: t, extent: 1, lookKey: boardLookKey(),
+    surface, path, blocker: null, freed: new Set(),
   };
   group.add(b.arrow, b.stone, b.core, chev, band, dots, outline, ring);
   scene.add(group);
@@ -544,20 +597,37 @@ export function buildBoard(state: State, t: Theme): void {
   syncBoard(state, [], false);
   let extent = 1;
   for (const c of state.cubes) extent = Math.max(extent, Math.abs(c.pos[0]), Math.abs(c.pos[1]), Math.abs(c.pos[2]));
-  b.extent = extent * SPACING;
+  const surfaceFit = state.surface && state.surface.size > 3 ? 1.50 : 1.34;
+  b.extent = (state.surface ? state.surface.size * surfaceFit : extent) * SPACING;
   frameExtent(b.extent);
   fitShadow(b.extent);
 }
-function writeCube(mesh: InstancedMesh, slot: number, pos: Vec3i, dir: number, lift: number, extra: { offset?: Vector3; spin?: number; scale?: number } | null = null): void {
+function writeCube(mesh: InstancedMesh, slot: number, pos: Vec3i, dir: number, lift: number, extra: { offset?: Vector3; spin?: number; scale?: number } | null = null, face?: number): void {
   tPos.set(pos[0] * SPACING, pos[1] * SPACING, pos[2] * SPACING);
   const d = DIRS[dir]!;
   if (lift) { tPos.x += d[0] * lift; tPos.y += d[1] * lift; tPos.z += d[2] * lift; }
   if (extra?.offset) tPos.add(extra.offset);
   tQuat.identity();
   if (extra?.spin) tQuat.setFromAxisAngle(tDir.set(d[0], d[1], d[2]), extra.spin);
-  tScale.setScalar(extra?.scale ?? 1);
+  if (face == null) tScale.setScalar(extra?.scale ?? 1);
+  else {
+    tNormal.set(...DIRS[face]!);
+    if (!extra?.offset) tPos.addScaledVector(tNormal, 0.17 * SPACING);
+    tQuat.setFromUnitVectors(Y_AXIS, tNormal);
+    tScale.set(1.88, 0.44, 1.88).multiplyScalar(extra?.scale ?? 1);
+  }
   tMat.compose(tPos, tQuat, tScale);
   mesh.setMatrixAt(slot, tMat);
+}
+function writeFaceArrow(b: Board, slot: number, pos: Vec3i, face: number, dir: number): void {
+  tNormal.set(...DIRS[face]!);
+  tDir.set(...DIRS[dir]!);
+  tRight.crossVectors(tDir, tNormal);
+  tBasis.makeBasis(tRight, tDir, tNormal);
+  tQuat.setFromRotationMatrix(tBasis);
+  tPos.set(...pos).addScaledVector(tNormal, 0.385).multiplyScalar(SPACING);
+  tScale.setScalar(1);
+  b.chev.setMatrixAt(slot, tMat.compose(tPos, tQuat, tScale));
 }
 function writeOriented(mesh: InstancedMesh, slot: number, pos: Vec3i, dir: number, ahead: number): void {
   const d = DIRS[dir]!;
@@ -571,6 +641,10 @@ function writeOriented(mesh: InstancedMesh, slot: number, pos: Vec3i, dir: numbe
 export function syncBoard(state: State, events: RulesEvent[], vfx = true): void {
   const b = board;
   if (!b) return;
+  if (events.some(ev => ev.type === "surface-reset")) {
+    b.flyouts.length = 0; b.shakes.clear(); b.flashes.clear();
+    b.blocker = null; b.freed.clear();
+  }
   const arrows: Cube[] = [], stones: Cube[] = [], cores: Cube[] = [];
   for (const c of state.cubes) (c.kind === "arrow" ? arrows : c.kind === "stone" ? stones : cores).push(c);
   b.records.clear();
@@ -578,14 +652,15 @@ export function syncBoard(state: State, events: RulesEvent[], vfx = true): void 
   const keyIds = new Set<string>(), lockedIds = new Set<string>();
   for (const c of state.cubes) if (c.lock && !c.lock.open) { lockedIds.add(c.id); keyIds.add(c.lock.keyId); }
   arrows.forEach((c, i) => {
-    b.records.set(c.id, { id: c.id, kind: "arrow", slot: i, pos: c.pos, dir: c.dir, locked: lockedIds.has(c.id), isKey: keyIds.has(c.id) });
-    writeCube(b.arrow, i, c.pos, c.dir, 0);
-    writeOriented(b.chev, i, c.pos, c.dir, 0.56);
+    b.records.set(c.id, { id: c.id, kind: "arrow", slot: i, pos: c.pos, dir: c.dir, face: c.face, locked: lockedIds.has(c.id), isKey: keyIds.has(c.id) });
+    writeCube(b.arrow, i, c.pos, c.dir, 0, null, c.face);
+    if (c.face == null) writeOriented(b.chev, i, c.pos, c.dir, 0.56);
+    else writeFaceArrow(b, i, c.pos, c.face, c.dir);
   });
   stones.forEach((c, i) => { b.records.set(c.id, { id: c.id, kind: "stone", slot: i, pos: c.pos, dir: c.dir }); writeCube(b.stone, i, c.pos, c.dir, 0); });
   cores.forEach((c, i) => { b.records.set(c.id, { id: c.id, kind: "core", slot: i, pos: c.pos, dir: c.dir }); writeCube(b.core, i, c.pos, c.dir, 0); });
   for (const ev of events) {
-    if (ev.type === "release" && ev.cubeId && ev.pos) b.flyouts.push({ id: ev.cubeId, pos: ev.pos, dir: ev.dir ?? 0, t: 0, dur: 0.5, slot: -1 });
+    if (ev.type === "release" && ev.cubeId && ev.pos) b.flyouts.push({ id: ev.cubeId, pos: ev.pos, dir: ev.dir ?? 0, face: ev.face, path: ev.path, t: 0, dur: ev.path ? 0.64 : 0.5, slot: -1 });
     else if (ev.type === "unlock" && ev.cubeId) b.flashes.set(ev.cubeId, { t: 0, dur: 0.6 });
     else if (ev.type === "invalid" && ev.cubeId) b.shakes.set(ev.cubeId, { t: 0, dur: 0.3 });
   }
@@ -616,6 +691,8 @@ const tColor = new Color(), tFlash = new Color();
 function colorFor(r: Rec): Color {
   const t = board!.theme.cube;
   if (r.kind === "ghost") return tColor.setHex(t.arrow).multiplyScalar(0.6);
+  if (r.id === board!.blocker) return tColor.setHex(t.invalid);
+  if (board!.freed.has(r.id)) return tColor.setHex(0xffc35b);
   if (r.id === board!.selectedId) return tColor.setHex(t.select);
   if (r.id === board!.hoverId) return tColor.setHex(t.hover);
   if (r.locked) return tColor.setHex(t.locked);
@@ -636,6 +713,7 @@ function refreshColors(): void {
 function refreshSelection(): void {
   const b = board!;
   const r = b.selectedId ? b.records.get(b.selectedId) : null;
+  if (b.surface) { b.outline.visible = false; b.ring.visible = false; return; }
   if (!r || r.kind !== "arrow") { b.outline.visible = false; b.ring.visible = false; b.dots.count = 0; return; }
   b.outline.position.set(r.pos[0] * SPACING, r.pos[1] * SPACING, r.pos[2] * SPACING);
   b.outline.visible = true;
@@ -646,13 +724,33 @@ export function setHover(id: string | null): void { if (board && board.hoverId !
 export function hovered(): string | null { return board?.hoverId ?? null; }
 export function setSelected(id: string | null): void { if (!board) return; board.selectedId = id; refreshColors(); refreshSelection(); }
 /** cubeviews.js showPathFor: the dots along the selected cube's ray. */
-export function showPathFor(state: State, id: string | null): void {
+export function showPathFor(state: State, id: string | null, freed: string[] = []): void {
   const b = board;
   if (!b) return;
   const r = id ? b.records.get(id) : null;
   const cube = r && r.kind === "arrow" ? state.cubes.find((c) => c.id === id) : null;
-  if (!cube) { b.dots.count = 0; return; }
-  const { cells } = Engine.rayCells(state, cube, MAX_PATH_DOTS);
+  const path = cube ? Engine.rayCells(state, cube, MAX_PATH_DOTS) : null;
+  if (b.path) {
+    b.blocker = path?.blockedBy ?? null;
+    b.freed = new Set(freed);
+    refreshColors();
+    const points = path?.points ?? [];
+    b.path.count = Math.max(0, points.length - 1);
+    b.dotMat.color = hexColor(b.blocker ? b.theme.cube.invalid : b.theme.cube.path);
+    for (let i = 0; i + 1 < points.length; i++) {
+      tPos.set(...points[i]!).multiplyScalar(SPACING);
+      tDir.set(...points[i + 1]!).multiplyScalar(SPACING).sub(tPos);
+      const distance = tDir.length();
+      tPos.addScaledVector(tDir, 0.5);
+      tQuat.setFromUnitVectors(Y_AXIS, tDir.normalize());
+      tScale.set(1, distance, 1);
+      b.path.setMatrixAt(i, tMat.compose(tPos, tQuat, tScale));
+    }
+    b.path.instanceMatrix.needsUpdate = true;
+    return;
+  }
+  if (!path) { b.dots.count = 0; return; }
+  const { cells } = path;
   cells.forEach((cell, i) => {
     tPos.set(cell[0] * SPACING, cell[1] * SPACING, cell[2] * SPACING);
     tQuat.identity();
@@ -684,7 +782,17 @@ function updateBoard(dt: number): void {
     const f = b.flyouts[i]!;
     f.t += dt;
     const k = Math.min(1, f.t / f.dur), ease = k * k * (3 - 2 * k);
-    if (k >= 1) { writeCube(b.arrow, f.slot, f.pos, f.dir, 0, { scale: 0 }); b.flyouts.splice(i, 1); b.records.delete(f.id); }
+    if (k >= 1) { writeCube(b.arrow, f.slot, f.pos, f.dir, 0, { scale: 0 }, f.face); b.flyouts.splice(i, 1); b.records.delete(f.id); }
+    else if (f.path) {
+      const progress = ease * (f.path.length - 1);
+      const seg = Math.floor(progress);
+      tOff.set(...f.path[seg]!).lerp(tNormal.set(...f.path[seg + 1]!), progress - seg);
+      const p = [tOff.x, tOff.y, tOff.z];
+      const axis = p.reduce((highest, x, i) => Math.abs(x) > Math.abs(p[highest]!) ? i : highest, 0);
+      const face = axis * 2 + (p[axis]! < 0 ? 1 : 0);
+      tOff.sub(tNormal.set(...f.pos)).multiplyScalar(SPACING);
+      writeCube(b.arrow, f.slot, f.pos, f.dir, 0, { offset: tOff, scale: 0.8 - ease * 0.55 }, face);
+    }
     else {
       const d = DIRS[f.dir]!;
       tOff.set(d[0], d[1], d[2]).multiplyScalar(ease * 5.5);
@@ -695,10 +803,10 @@ function updateBoard(dt: number): void {
   for (const [id, s] of b.shakes) {
     s.t += dt;
     const r = b.records.get(id);
-    if (!r || s.t >= s.dur) { if (r && r.kind === "arrow") writeCube(b.arrow, r.slot, r.pos, r.dir, 0); b.shakes.delete(id); }
+    if (!r || s.t >= s.dur) { if (r && r.kind === "arrow") writeCube(b.arrow, r.slot, r.pos, r.dir, 0, null, r.face); b.shakes.delete(id); }
     else if (r.kind === "arrow") {
       const amp = 0.06 * (1 - s.t / s.dur);
-      writeCube(b.arrow, r.slot, r.pos, r.dir, 0, { offset: new Vector3(Math.sin(s.t * 55) * amp, Math.cos(s.t * 47) * amp, 0) });
+      writeCube(b.arrow, r.slot, r.pos, r.dir, 0, { offset: new Vector3(Math.sin(s.t * 55) * amp, Math.cos(s.t * 47) * amp, 0) }, r.face);
     }
     dirty = true;
   }
@@ -707,7 +815,7 @@ function updateBoard(dt: number): void {
   for (const r of b.records.values()) if (r.isKey) { colorDirty = true; break; }
   if (colorDirty) refreshColors();
   const r = b.selectedId ? b.records.get(b.selectedId) : null;
-  if (r && r.kind === "arrow") {
+  if (r && r.kind === "arrow" && !b.surface) {
     writeCube(b.arrow, r.slot, r.pos, r.dir, 0.08 + 0.03 * Math.sin(b.time * 3));
     dirty = true;
     b.ring.position.set(r.pos[0] * SPACING, r.pos[1] * SPACING, r.pos[2] * SPACING);
@@ -726,7 +834,7 @@ export function pick(x: number, y: number): string | null {
   if (!b || !visible3d) return null;
   pointerToNdc(x, y, ndc);
   raycaster.setFromCamera(ndc, camera);
-  const hits = raycaster.intersectObjects([b.arrow, b.stone, b.core], false);
+  const hits = raycaster.intersectObjects(b.surface ? [b.arrow, b.surface] : [b.arrow, b.stone, b.core], false);
   const hit = hits[0];
   if (!hit || hit.instanceId == null) return null;
   if (hit.object === b.arrow) return b.arrowSlots[hit.instanceId] ?? null;
@@ -754,6 +862,10 @@ export function setView(w: number, h: number, field: Rect | null): void {
 export function cubeRect(id: string, w: number, h: number): Rect | null {
   const r = board?.records.get(id);
   if (!r || r.kind === "ghost" || !visible3d) return null;
+  if (r.face != null) {
+    const n = DIRS[r.face]!;
+    if ((camera.position.x - r.pos[0] * SPACING) * n[0] + (camera.position.y - r.pos[1] * SPACING) * n[1] + (camera.position.z - r.pos[2] * SPACING) * n[2] <= 0) return null;
+  }
   const v = new Vector3(r.pos[0] * SPACING, r.pos[1] * SPACING, r.pos[2] * SPACING).project(camera);
   if (v.z > 1) return null;
   const x = ((v.x + 1) / 2) * w, y = ((1 - v.y) / 2) * h;

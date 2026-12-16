@@ -163,6 +163,7 @@ export class GameSession {
       sessionId: this.sessionId,
       level: this.level,
       ranked: this.ranked,
+      allowUndo: this.allowUndo,
       tools: this.tools,
       state: serialize(this.state),
       log: this.log,
@@ -177,16 +178,18 @@ export class GameSession {
 
   static restore(json, opts = {}) {
     const data = JSON.parse(json);
+    const savedState = deserialize(data.state);
     const s = new GameSession({
       level: data.level,
-      mode: data.state ? JSON.parse(data.state).mode : 'practice',
-      seed: JSON.parse(data.state).seed,
+      mode: savedState.mode,
+      seed: savedState.seed,
       ranked: data.ranked,
+      allowUndo: data.allowUndo ?? !savedState.surface,
       tools: data.tools,
       ...opts,
     });
     s.sessionId = data.sessionId;
-    s.state = deserialize(data.state);
+    s.state = savedState;
     s.initialSnapshot = serialize(createState({
       level: data.level,
       mode: s.state.mode,

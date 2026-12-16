@@ -42,7 +42,7 @@ import * as render from "./render.ts";
 import * as audio from "./audio.ts";
 import {
   app, attemptRelease, canHint, canUndo, closeModal, currentTheme, dailyLevel, dailyStreak, doHint, doRotate, doUndo, fresh, goTitle, helpBack,
-  invite, later, leaveRound, levelSummary, loadBoard, next, openBoardList, openHelp, openModes, openProfile, openScores, openSettings,
+  invite, later, leaveRound, levelSummary, loadBoard, next, openBoardList, openHelp, openModes, openProfile, openScores, openSettings, previewFromList, selectCube,
   openSetup, pauseGame, playButton, prepareRound, preparingVisible, progression, resetCamera, restartRound, resumeGame, retry, selectionText,
   setField, setName, setOption, setTheme, settings, signIn, timeLeftMs, totalStars, tutorialText,
 } from "./main.ts";
@@ -232,6 +232,7 @@ function titleScreen(w: number): void {
   const list: Btn[] = [
     { id: "btn-daily", text: T("dailyChallenge"), act: () => openSetup("daily") },
     { id: "btn-journey", text: T("modeJourney"), act: () => openSetup("journey") },
+    { id: "btn-folded", text: T("foldedMode"), act: () => openSetup("folded") },
     { id: "btn-scores", text: T("scores"), act: openScores },
     { id: "btn-modes", text: T("allModes"), act: openModes },
   ];
@@ -275,6 +276,7 @@ function modesScreen(w: number): void {
     ["journey", T("modeJourney"), T("modeJourneyBlurb"), false, T("nStages", { n: completed, stars }), () => openSetup("journey")],
     ["daily", T("modeDaily"), T("modeDailyBlurb"), true, p.dailies[today]?.completed ? T("completedToday") : today, () => openSetup("daily")],
     ["practice", T("modePractice"), T("modePracticeBlurb"), false, "", () => openSetup("practice")],
+    ["folded", T("foldedMode"), T("foldedIntro"), false, "", () => openSetup("folded")],
     ["challenge", T("modeChallenge"), T("modeChallengeBlurb"), true, T("nChallenges", { n: CHALLENGES.length }), () => openSetup("challenge")],
     ["score-chase", T("modeScores"), T("modeScoresBlurb"), true, "", openScores],
   ];
@@ -292,9 +294,14 @@ function panel(id: string, w: number, build: (iw: number) => void): void {
 }
 function setupScreen(w: number): void {
   const mode = app.setupMode;
-  ui.style(__l10nStyle("h2")).heading(T("setupH_" + mode));
+  ui.style(__l10nStyle("h2")).heading(mode === "folded" ? T("foldedMode") : T("setupH_" + mode));
   const p = progression();
-  if (mode === "learn") {
+  if (mode === "folded") {
+    para(T("foldedIntro"), w, "text");
+    para(T("foldedHelp"), w, "text");
+    flow("folded-boards", [1, 2, 3].map(n => ({ id: `folded-board-${n}`, text: T("foldedBoard", { n }),
+      act: () => prepareRound({ mode: "folded", levelIndex: n - 1 }), style: n === 1 ? "btn-primary" : undefined })), w, 10);
+  } else if (mode === "learn") {
     panel("setup-learn", w, (iw) => {
       ui.style(__l10nStyle("h3")).label(T("lessonsH"));
       facts("facts", [[T("factRules"), T("factRulesLearn")], [T("factPlayers"), "1"], [T("factRanked"), T("no")]], iw);
@@ -417,16 +424,20 @@ const BIND_ACTIONS = ["confirm", "cancel", "pause", "nav_next", "nav_prev", "rot
 const OLD_NAME: Record<string, string> = { nav_next: "navNext", nav_prev: "navPrev", rotate_left: "rotateLeft", rotate_right: "rotateRight", cam_reset: "camReset" };
 function helpScreen(w: number): void {
   ui.style(__l10nStyle("h2")).heading(T("howToPlay"));
-  const cards: [string, string][] = [[T("helpGoal"), T("helpGoalText")], [T("helpStones"), T("helpStonesText")], [T("helpScoring"), T("helpScoringText")], [T("helpReading"), T("helpReadingText")]];
+  const folded = app.helpReturn === "pause" && !!app.session?.state.surface;
+  const cards: [string, string][] = folded
+    ? [[T("foldedMode"), `${T("foldedIntro")} ${T("foldedHelp")}`], [T("helpScoring"), T("helpScoringText")]]
+    : [[T("helpGoal"), T("helpGoalText")], [T("helpStones"), T("helpStonesText")], [T("helpScoring"), T("helpScoringText")], [T("helpReading"), T("helpReadingText")]];
   cards.forEach(([h, b], i) => panel(`rule-${i}`, w, (iw) => { para(h, iw, "h3"); para(b, iw, "dim"); }));
   panel("rule-controls", w, (iw) => {
     para(T("helpControls"), iw, "h3");
     for (const a of BIND_ACTIONS) {
+      if (folded && a === "undo") continue;
       const old = OLD_NAME[a] ?? a;
       const keys = safeLabel(a, "keyboard"), pad = safeLabel(a, "gamepad");
       para(`${T("bind_" + old)}: ${keys}${pad ? " · " + T("gamepadN", { button: pad }) : ""}`, iw, "small-ink", `bind-${a}`);
     }
-    para(T("helpTouch"), iw, "dim");
+    para(folded ? T("foldedList") : T("helpTouch"), iw, "dim");
   });
   backButton(helpBack);
 }
@@ -440,7 +451,8 @@ function resultsScreen(w: number): void {
   ui.column("results-card", () => {
     const iw = w - 48;
     para(T(HEADLINES[r.result.terminalReason] ?? "headOver"), iw, "h2c", "results-heading");
-    para(`${levelName(r.level)} · ${T("modeName_" + r.mode)} · ${formatMs(r.result.elapsedMs)}`, iw, "center-dim", "results-sub");
+    const mode = r.mode === "folded" ? "" : ` · ${T("modeName_" + r.mode)}`;
+    para(`${levelName(r.level)}${mode} · ${formatMs(r.result.elapsedMs)}`, iw, "center-dim", "results-sub");
     if (r.result.stars > 0) ui.style(__l10nStyle("stars")).label("★".repeat(r.result.stars) + "☆".repeat(3 - r.result.stars), { tooltip: T("starsOf3", { n: r.result.stars }) });
     const c = r.result.components;
     const rows: [string, number][] = [
@@ -475,9 +487,10 @@ function game(L: Layout): void {
   const RAIL = 250;
   const top = TOP_H;
   const trayH = !L.wide && !L.short ? 60 : 0;
+  const previewH = st.surface ? (L.short ? 112 : 130) : 0;
   const trayColW = L.short ? 64 : 0;
   // the playfield rectangle (logical), what the rails and tray leave
-  const fx = L.wide ? RAIL : 0, fy = top, fw = L.lw - (L.wide ? 2 * RAIL : 0) - trayColW, fh = L.lh - top - trayH;
+  const fx = L.wide ? RAIL : 0, fy = top, fw = L.lw - (L.wide ? 2 * RAIL : 0) - trayColW, fh = L.lh - top - trayH - previewH;
   const left = settings().leftHanded;
   const pfx = L.wide && left ? fx : fx; // the rails swap with left-handed on wide screens
   const fieldRect = { x: L.ox + pfx * sc, y: L.oy + fy * sc, width: fw * sc, height: fh * sc };
@@ -486,14 +499,19 @@ function game(L: Layout): void {
   const playing = app.phase === "active";
   // named areas over the clear cubes (screen readers, play scripts, browser checks)
   if (playing && !app.modal) {
-    const legal = Engine.legalActions(st).map((a) => a.cubeId);
-    for (const id of legal) {
+    const legal = new Set(Engine.legalActions(st).map((a) => a.cubeId));
+    for (const cube of st.cubes) {
+      const id = cube.id;
+      if (!legal.has(id) && !st.surface) continue;
       const rc = render.cubeRect(id, f.width, f.height);
       if (rc && rc.x > fieldRect.x && rc.y > fieldRect.y && rc.x + rc.width < fieldRect.x + fieldRect.width && rc.y + rc.height < fieldRect.y + fieldRect.height) {
-        ui.target(T("mirrorClearAria", { cube: describe(st.cubes.find((c) => c.id === id)!), status: T("stClear") }), rc, { role: "button" });
+        const status = T(legal.has(id) ? "stClear" : "stBlocked");
+        const name = st.surface ? `${describe(cube)} · ${status}` : T("mirrorClearAria", { cube: describe(cube), status });
+        ui.target(name, rc, { role: "button" });
       }
     }
   }
+  if (st.surface) foldedDock(fx, fw, fy + fh, playing);
   const railL = (w: number): void => objectiveRail(w, level);
   const railR = (w: number): void => actionsRail(w);
   if (L.wide) {
@@ -539,6 +557,7 @@ function game(L: Layout): void {
       { id: "tray-rot-right", text: "⟳", name: T("rotateRight"), act: () => doRotate(-1) },
       { id: "tray-pause", text: T("pause"), act: () => pauseGame("user"), disabled: !playing },
     ];
+    if (st.surface && L.short) acts.shift();
     if (left) acts.reverse();
     if (L.short) {
       ui.place("tray", { x: L.lw - trayColW, y: top + 4 }, () => {
@@ -564,12 +583,26 @@ function game(L: Layout): void {
       });
     }
   }
-  if (ui.back() && fresh() && !app.modal && playing) later(() => pauseGame("user"));
+  if (ui.back() && fresh() && !app.modal && playing && (!st.surface || !app.selected)) later(() => pauseGame("user"));
+}
+function foldedDock(x: number, w: number, y: number, playing: boolean): void {
+  const width = Math.min(w - 16, 550), id = app.selected;
+  ui.place("folded-dock", { x: x + (w - width) / 2, y }, () => {
+    ui.column("folded-dock-inner", () => {
+      para(id ? selectionText() : app.foldedNotice || T("foldedPrompt"), width - 30, "small-ink", "folded-selection");
+      if (id && app.previewFreed.length) para(T("foldedFrees", { ids: app.previewFreed.join(", ") }), width - 30, "small-ink", "folded-chain");
+      const buttons: Btn[] = id ? [
+        { id: "folded-confirm", text: T("foldedConfirm"), style: "btn-primary", disabled: !playing, act: () => attemptRelease(id) },
+        { id: "folded-cancel", text: T("foldedCancel"), act: () => selectCube(null) },
+      ] : [{ id: "folded-list", text: T("boardList"), disabled: !playing, act: openBoardList }];
+      flow("folded-actions", buttons, width - 26, 6);
+    }, { style: "banner", width, spacing: 4 });
+  });
 }
 function objectiveRail(w: number, level: Level): void {
   const s = app.session!, st = s.state;
   ui.style(__l10nStyle("rail-h")).label(T("objectiveH").toUpperCase());
-  para(level.mechanics.includes("core") ? T("objectiveCore") : T("objective"), w, "text", "objective-text");
+  para(st.surface ? T("foldedHelp") : level.mechanics.includes("core") ? T("objectiveCore") : T("objective"), w, "text", "objective-text");
   ui.column("stats", () => {
     kv("stat-left", T("cubesLeft"), String(Engine.remainingArrows(st)), w, "text");
     kv("stat-taps", T("taps"), String(st.stats.taps), w, "text");
@@ -662,9 +695,9 @@ function buildModal(m: NonNullable<typeof app.modal>, w: number): void {
   }
   if (m === "board") {
     ui.style(__l10nStyle("h2")).heading(T("boardList"));
-    para(T("boardListText"), w, "small");
     const st = app.session?.state;
     if (!st) return;
+    para(st.surface ? T("foldedList") : T("boardListText"), w, "small");
     const legal = new Set(Engine.legalActions(st).map((a) => a.cubeId));
     const arrows = st.cubes.filter((c) => c.kind === "arrow"), others = st.cubes.filter((c) => c.kind !== "arrow");
     const item = (c: (typeof st.cubes)[number]): void => {
@@ -673,10 +706,14 @@ function buildModal(m: NonNullable<typeof app.modal>, w: number): void {
       const name = describe(c);
       const label = clear ? T("mirrorClearAria", { cube: name, status }) : `${name} — ${status}`;
       const tagCls = c.kind !== "arrow" ? "tag" : clear ? "tag-clear" : "tag-blocked";
+      const choose = clear || (!!st.surface && c.kind === "arrow");
       if (ui.style(__l10nStyle("btn-mirror"), __l10nStyle({ width: w })).id(`mirror-${c.id}`).button(label, {
-        ...(clear ? {} : { disabled: true }),
+        ...(choose ? {} : { disabled: true }),
         content: () => { ui.row(`mi-${c.id}`, () => { para(name, w - 150, "small-ink"); ui.spacer(); ui.style(__l10nStyle(tagCls)).label(status); }, { width: w - 26 }); },
-      }) && clear && fresh()) later(() => { app.modal = null; attemptRelease(c.id); });
+      }) && choose && fresh()) later(() => {
+        app.modal = null;
+        if (st.surface) previewFromList(c.id); else attemptRelease(c.id);
+      });
     };
     ui.column("board-list", () => { for (const c of arrows) item(c); for (const c of others) item(c); }, { spacing: 5, width: w });
   }

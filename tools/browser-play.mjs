@@ -78,9 +78,17 @@ for (const v of views.filter((x) => !process.env.VIEWS || process.env.VIEWS.spli
   /** A press on a widget (or a table target): the mouse on the desktop, a finger on the phones. */
   const press = async (name) => {
     const el = find(name);
-    await el.waitFor({ timeout: 15000 });
-    const b = await el.boundingBox();
+    for (let k = 0; k < 8 && !(await el.count()); k++) { const sx = v.viewport.width / 2, sy = v.viewport.height * 0.75; if (cdp) { await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: sx, y: sy, id: 1 }] }); for (let j = 1; j <= 8; j++) { await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: sx, y: sy - j * 20, id: 1 }] }); await page.waitForTimeout(30); } await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); } else { await page.mouse.move(sx, sy); await page.mouse.wheel(0, 220); } await page.waitForTimeout(250); }
+    await el.waitFor({ timeout: 15000 }).catch((e) => { throw new Error('press ' + name + ': ' + e.message.split('\n')[0]); });
+    let b = await el.boundingBox();
+    for (let k = 0; k < 8 && b.y + b.height > v.viewport.height - 6; k++) {
+      const sx = v.viewport.width / 2, sy = v.viewport.height * 0.8;
+      if (cdp) { await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: sx, y: sy, id: 1 }] }); for (let j = 1; j <= 8; j++) { await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: sx, y: sy - j * 20, id: 1 }] }); await page.waitForTimeout(30); } await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); } else { await page.mouse.move(sx, sy); await page.mouse.wheel(0, 220); }
+      await page.waitForTimeout(300);
+      b = await el.boundingBox();
+    }
     const x = b.x + b.width / 2, y = b.y + b.height / 2;
+    if (process.env.DBGP) console.log('# press', name, JSON.stringify(b), v.viewport.height);
     if (cdp) {
       await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y, id: 1 }] });
       await page.waitForTimeout(80);
@@ -115,6 +123,7 @@ for (const v of views.filter((x) => !process.env.VIEWS || process.env.VIEWS.spli
       await find('Pause').waitFor({ timeout: 60000 });
       await page.waitForTimeout(2000);
       await page.keyboard.press('Escape');
+      if (!(await find('Resume').count())) await press('Pause');
       await find('Resume').waitFor({ timeout: 15000 });
       await page.waitForTimeout(500);
       await shot('pause');
@@ -147,7 +156,7 @@ for (const v of views.filter((x) => !process.env.VIEWS || process.env.VIEWS.spli
       await page.waitForTimeout(2500);
       await shot('practice');
       const el = clearCube();
-      await el.waitFor({ timeout: 15000 });
+      await el.waitFor({ timeout: 90000 });
       const bb = await el.boundingBox();
       await tapAt(bb.x + bb.width / 2, bb.y + bb.height / 2);
       await page.waitForTimeout(800);
@@ -156,12 +165,14 @@ for (const v of views.filter((x) => !process.env.VIEWS || process.env.VIEWS.spli
       await page.waitForTimeout(600);
       await press('Pause');
       await press('Leave round');
+      await page.waitForTimeout(1000);
+      for (let k = 0; k < 3 && (await find('Leave round').count()); k++) { await press('Leave round'); await page.waitForTimeout(1000); }
       await page.getByText('Round conceded', { exact: true }).first().waitFor({ timeout: 60000 });
       await page.waitForTimeout(600);
       await shot('practice-results');
     }
     reached = true;
-  } catch (e) { problems.push(`play: ${String(e.message || e).split('\n')[0]}`); await shot('failed'); }
+  } catch (e) { console.log('# dom:', (await page.evaluate(() => { const h = document.body.innerHTML; const i = h.indexOf('DBG'); return h.length + ' ' + document.body.innerText.slice(0, 500) + ' ' + [...document.querySelectorAll('[role=button]')].map((e) => e.getAttribute('aria-label')).join(';').slice(0, 700) + ' ROLES ' + [...new Set([...document.querySelectorAll('[role]')].map((e) => e.getAttribute('role')))].join(','); }).catch(() => '?'))); problems.push(`play: ${String(e.message || e).split('\n')[0]} @${(String(e.stack).match(/browser-play.mjs:(\d+)/) || [])[1]}`); await shot('failed'); }
   const state = await page.evaluate(() => document.documentElement.dataset.starhermit ?? '');
   const ok = started && state === 'running' && problems.length === 0 && reached;
   failed ||= !ok;

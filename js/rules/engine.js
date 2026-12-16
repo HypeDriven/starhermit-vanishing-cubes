@@ -63,6 +63,7 @@ export function createState({ level, mode = 'practice', seed, limits = {} }) {
     dir: c.dir,
     kind: c.kind,
     lock: c.lock ? { keyId: c.lock.keyId, open: false } : null,
+    ...(c.face == null ? {} : { face: c.face }),
   }));
   return {
     version: STATE_VERSION,
@@ -81,6 +82,7 @@ export function createState({ level, mode = 'practice', seed, limits = {} }) {
       timeMs: limits.timeMs == null ? null : limits.timeMs | 0,
     },
     elapsedMs: 0,
+    ...(level.surface ? { surface: { size: level.surface.size, layout: cloneState(cubes), resets: 0 } } : {}),
   };
 }
 
@@ -96,8 +98,46 @@ function occupancyMap(state) {
   return map;
 }
 
+// Face cells have one coordinate at ±size; the other coordinates are the
+// evenly spaced tile centers. An arrow folds over one edge, then exits at
+// the far edge of the adjoining face. Line points sit above the shell.
+export function surfacePath(state, cube, occ = occupancyMap(state)) {
+  const { size } = state.surface;
+  let p = cube.pos.slice();
+  let normal = DIRS[cube.face];
+  let direction = DIRS[cube.dir];
+  let crossed = false;
+  const cells = [];
+  const lift = 0.47;
+  const above = () => p.map((x, i) => x + normal[i] * lift);
+  const points = [above()];
+  for (;;) {
+    const next = p.map((x, i) => x + direction[i] * 2);
+    if (next.some(x => Math.abs(x) > size)) {
+      if (crossed) {
+        points.push(above().map((x, i) => x + direction[i] * 2));
+        return { cells, points, blockedBy: null };
+      }
+      points.push(above().map((x, i) => x + direction[i] * (1 + lift)));
+      p = p.map((x, i) => x - normal[i] + direction[i]);
+      const intoFace = normal.map(x => -x);
+      normal = direction;
+      direction = intoFace;
+      crossed = true;
+    } else p = next;
+    const hit = occ.get(posKey(p));
+    points.push(above());
+    if (hit) return { cells, points, blockedBy: hit.id };
+    cells.push(p);
+  }
+}
+
 // First cube occupying the ray from `cube` along its arrow direction, if any.
 export function firstCubeOnRay(state, cube, occ = null) {
+  if (state.surface) {
+    const { blockedBy } = surfacePath(state, cube, occ || occupancyMap(state));
+    return blockedBy ? cubeById(state, blockedBy) : null;
+  }
   const map = occ || occupancyMap(state);
   const d = DIRS[cube.dir];
   const p = [cube.pos[0], cube.pos[1], cube.pos[2]];
@@ -121,6 +161,7 @@ export function firstCubeOnRay(state, cube, occ = null) {
 
 // Cells the ray passes through until it leaves the assembly (for previews).
 export function rayCells(state, cube, maxCells = 12) {
+  if (state.surface) return surfacePath(state, cube);
   const occ = occupancyMap(state);
   const d = DIRS[cube.dir];
   const cells = [];
@@ -146,6 +187,13 @@ export function rayCells(state, cube, maxCells = 12) {
     cells.push([p[0], p[1], p[2]]);
   }
   return { cells, blockedBy };
+}
+
+export function freedByRelease(state, cubeId) {
+  if (!explainRelease(state, cubeId).ok) return [];
+  const ready = new Set(legalActions(state).map(a => a.cubeId));
+  const { state: after } = applyCommand(state, { id: 'preview', type: 'release', cubeId, at: state.elapsedMs });
+  return legalActions(after).filter(a => !ready.has(a.cubeId)).map(a => a.cubeId);
 }
 
 export function explainRelease(state, cubeId) {
@@ -274,6 +322,15 @@ export function applyCommand(state, cmd) {
       if (!ex.ok) {
         st.stats.invalid += 1;
         events.push({ type: 'invalid', cubeId: cmd.cubeId, reason: ex.reason, message: ex.message, keyId: ex.keyId, by: ex.by, byStone: ex.byStone });
+        if (st.surface && ex.reason === 'blocked') {
+          st.cubes = cloneState(st.surface.layout);
+          st.stats.taps = 0;
+          st.stats.released = 0;
+          st.stats.rotations = 0;
+          st.surface.resets++;
+          events.push({ type: 'surface-reset', cubeId: cmd.cubeId, by: ex.by });
+          break;
+        }
         checkTerminalAfterTap(st, events);
         break;
       }
@@ -281,7 +338,8 @@ export function applyCommand(state, cmd) {
       const snapshot = { id: cube.id, pos: [...cube.pos], dir: cube.dir };
       st.cubes = st.cubes.filter((c) => c.id !== cmd.cubeId);
       st.stats.released += 1;
-      events.push({ type: 'release', cubeId: cmd.cubeId, pos: snapshot.pos, dir: snapshot.dir });
+      events.push({ type: 'release', cubeId: cmd.cubeId, pos: snapshot.pos, dir: snapshot.dir,
+        ...(st.surface ? { face: cube.face, path: surfacePath(state, cube).points } : {}) });
       for (const other of st.cubes) {
         if (other.lock && !other.lock.open && other.lock.keyId === cmd.cubeId) {
           other.lock.open = true;

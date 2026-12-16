@@ -14,12 +14,12 @@ import { withLanguageRender as __l10nRender } from "./l10n/menu.ts";
 // and the score post, the resumable round snapshot, and the lifecycle (a
 // hidden window pauses the round). Screens are drawn by screens.ts
 // (starhermit:ui), the sculpture by render.ts (starhermit:scene).
-import { afterRender, frame, levelSettings, onFixedUpdate, onPreferencesChange, onRender, onResume, onStart, onSuspend, onUpdate, preferences, setFixedRate, clipboard } from "starhermit:engine";
+import { afterRender, files, frame, levelSettings, onFixedUpdate, onPreferencesChange, onRender, onResume, onStart, onSuspend, onUpdate, preferences, setFixedRate, setReady, clipboard } from "starhermit:engine";
 import { onAction, onPointerButton, onPointerMove, onTouch, value, vibrate } from "starhermit:input";
 import * as ui from "starhermit:ui";
 import { onSessionEnded, requestSignIn } from "starhermit:platform";
 import {
-  CHALLENGES, Engine, LESSONS, LEVEL_DEFS, PRACTICE_DEFS, SessionClass, challengeLevel, challengeLimits, dailyDef, evaluateAchievements,
+  CHALLENGES, Engine, FOLDED_COUNT, LESSONS, LEVEL_DEFS, PRACTICE_DEFS, SessionClass, challengeLevel, challengeLimits, dailyDef, evaluateAchievements, foldedLevel,
   journeyLevel, themeById, type Lesson, type Level, type ResultEnvelope, type RulesEvent, type Session, type State, type Theme,
 } from "./game.ts";
 import * as audio from "./audio.ts";
@@ -57,6 +57,8 @@ export const app = {
   tutorialStep: 0,
   session: null as Session | null,
   selected: null as string | null,
+  previewFreed: [] as string[],
+  foldedNotice: "",
   hovered: null as string | null,
   countdown: 0,
   results: null as Results | null,
@@ -84,7 +86,7 @@ function flushAnnouncements(): void {
 /** a11y.js toast: 2.6 s (captions 1.2 s). */
 export function toast(text: string, ms = 2600, sound = true): void {
   if (sound) audio.play("toast");
-  ui.toast!(text, { duration: ms / 1000, position: "top", offset: 70, style: "toast", dismissible: false });
+  ui.toast!(text, { duration: ms / 1000, position: "top", offset: 70, style: ["toast", "toast-text"], dismissible: false });
   announce(text);
 }
 /** A widget's press, run once the frame's UI is built, before the scene is drawn. */
@@ -218,6 +220,7 @@ export function prepareRound(params: Params): void {
   gen.cancel();
   if (params.mode === "learn") { app.lesson = LESSONS.find((l) => l.id === params.lessonId) ?? LESSONS[0]!; startRound(params, app.lesson.board); return; }
   if (params.mode === "journey") { startRound(params, journeyLevel(params.levelIndex ?? 0)); return; }
+  if (params.mode === "folded") { startRound(params, foldedLevel(params.levelIndex ?? 0)); return; }
   if (params.mode === "challenge") { const c = CHALLENGES.find((x) => x.id === params.challengeId) ?? CHALLENGES[0]!; startRound(params, challengeLevel(c)); return; }
   if (params.mode === "daily") {
     const d = dailyLevel();
@@ -238,6 +241,7 @@ export function prepareRound(params: Params): void {
 }
 export const preparingVisible = (): boolean => app.phase === "preparing" && now() - app.preparingSince > 0.3;
 function sessionOptions(mode: string): Record<string, unknown> {
+  if (mode === "folded") return { ranked: false, allowUndo: false, tools: { hint: true, undo: false } };
   if (mode === "journey") return { ranked: false, allowUndo: false, tools: { hint: true, undo: false } };
   if (mode === "daily") return { ranked: true, allowUndo: false, tools: { hint: true, undo: false } };
   if (mode === "challenge") return { ranked: true, allowUndo: false, tools: { hint: false, undo: false } };
@@ -253,6 +257,8 @@ function startRound(params: Params, level: Level): void {
   app.level = level;
   app.tutorialStep = 0;
   app.selected = null;
+  app.previewFreed = [];
+  app.foldedNotice = "";
   app.hovered = null;
   app.results = null;
   app.railOpen = null;
@@ -294,6 +300,7 @@ function activateRound(): void {
 // ------------------------------------------------------------------ session events (main.js onSessionEvents)
 function onSessionEvents(events: RulesEvent[], state: State): void {
   render.syncBoard(state, events);
+  const reset = events.some(ev => ev.type === "surface-reset");
   for (const ev of events) {
     switch (ev.type) {
       case "release": {
@@ -308,7 +315,16 @@ function onSessionEvents(events: RulesEvent[], state: State): void {
         if (app.hovered === ev.cubeId) app.hovered = null;
         break;
       }
-      case "invalid": audio.play("invalid"); toast(refusalText({ ok: false, ...ev }) || T("cannotLeave")); break;
+      case "invalid":
+        audio.play("invalid");
+        if (!reset) toast(refusalText({ ok: false, ...ev }) || T("cannotLeave"));
+        break;
+      case "surface-reset":
+        selectCube(null);
+        app.foldedNotice = T("foldedReset", { id: ev.by ?? "" });
+        announce(app.foldedNotice);
+        persistSnapshot();
+        break;
       case "unlock": audio.play("unlock"); toast(T("lockOpened", { id: ev.cubeId ?? "" })); break;
       case "rotate": audio.play("rotate"); break;
       case "complete": audio.play("complete"); break;
@@ -423,6 +439,7 @@ function finishRound(): void {
   platform.save();
   const nextLesson = mode === "learn" && completed ? LESSONS[LESSONS.findIndex((l) => l.id === app.lesson?.id) + 1]?.id : null;
   const nextLabel = mode === "journey" && completed && (app.params!.levelIndex ?? 0) + 1 < LEVEL_DEFS.length ? "nextStage"
+    : mode === "folded" && completed && (app.params!.levelIndex ?? 0) + 1 < FOLDED_COUNT ? "nextStage"
     : nextLesson ? "nextLesson" : mode === "practice" ? "playAgain" : "modes";
   const res: Results = { result, level, mode, achievements: fresh, rank, previousBest: prevBest, nextLabel, lb: null };
   if (s.ranked && platform.signedIn()) {
@@ -449,6 +466,7 @@ export function next(): void {
   if (!r || !p) { openModes(); return; }
   const done = r.result.status === "complete";
   if (p.mode === "journey" && done && (p.levelIndex ?? 0) + 1 < LEVEL_DEFS.length) prepareRound({ mode: "journey", levelIndex: (p.levelIndex ?? 0) + 1 });
+  else if (p.mode === "folded" && done && (p.levelIndex ?? 0) + 1 < FOLDED_COUNT) prepareRound({ mode: "folded", levelIndex: (p.levelIndex ?? 0) + 1 });
   else if (p.mode === "learn" && done) {
     const nx = LESSONS[LESSONS.findIndex((l) => l.id === app.lesson?.id) + 1];
     if (nx) prepareRound({ mode: "learn", lessonId: nx.id }); else openSetup("learn");
@@ -477,6 +495,8 @@ function resumeSnapshot(json: string): void {
     s.onEvents(onSessionEvents);
     app.tutorialStep = data.tutorialStep ?? 0;
     app.selected = null;
+    app.previewFreed = [];
+    app.foldedNotice = "";
     app.hovered = null;
     app.results = null;
     warnedTime = false;
@@ -507,12 +527,22 @@ export function selectionText(): string {
 }
 export function selectCube(id: string | null): void {
   app.selected = id;
+  app.foldedNotice = "";
+  app.previewFreed = id && app.session?.state.surface ? Engine.freedByRelease(app.session.state, id) : [];
   render.setSelected(id);
-  if (app.session) render.showPathFor(app.session.state, id);
+  if (app.session) render.showPathFor(app.session.state, id, app.previewFreed);
   if (id && app.session) {
     const ex = Engine.explainRelease(app.session.state, id);
     announce(T("selAnnounce", { id, status: ex.ok ? T("pathClear") : refusalText(ex) }));
+    if (app.previewFreed.length) announce(T("foldedFrees", { ids: app.previewFreed.join(", ") }));
   }
+}
+export function previewFromList(id: string): void {
+  selectCube(id);
+  const tiles = app.session?.state.cubes;
+  const cube = tiles?.find(c => c.id === id);
+  const freed = tiles?.find(c => c.id === app.previewFreed[0]);
+  if (cube?.face != null) render.focusFace(cube.face, cube.dir, freed?.face);
 }
 export function cycleSelection(sign: number): void {
   const s = app.session;
@@ -618,7 +648,11 @@ onAction((e) => {
   if (app.phase === "countdown") { if (a === "rotate_left") later(() => doRotate(1)); else if (a === "rotate_right") later(() => doRotate(-1)); else later(skipCountdown); return; }
   if (app.phase !== "active" || app.modal || app.screen) return;
   switch (a) {
-    case "pause": case "cancel": if (fresh()) later(() => pauseGame("user")); break;
+    case "cancel":
+      if (app.session?.state.surface && app.selected) { later(() => selectCube(null)); break; }
+      if (fresh()) later(() => pauseGame("user"));
+      break;
+    case "pause": if (fresh()) later(() => pauseGame("user")); break;
     case "nav_next": ui.setFocus(null); later(() => cycleSelection(1)); break;
     case "nav_prev": ui.setFocus(null); later(() => cycleSelection(-1)); break;
     // a focused button keeps its own Enter
@@ -643,7 +677,7 @@ function padOrbit(): void {
 const TAP_MAX_DIST = 9, TAP_MAX_S = 0.45, DRAG_K = 0.0062;
 type PEv = { kind: "down" | "move" | "up" | "cancel"; x: number; y: number; ui: boolean; touch: boolean };
 const queue: PEv[] = [];
-let down: { x: number; y: number; lx: number; ly: number; t: number; dragging: boolean } | null = null;
+let down: { x: number; y: number; lx: number; ly: number; t: number; dragging: boolean; held: boolean } | null = null;
 let lastTouch = -1e9;
 let lastMove: { x: number; y: number } | null = null;
 let field: render.Rect | null = null;
@@ -670,7 +704,7 @@ function pointerInput(wasPlaying: boolean): void {
       down = null;
       if (p.ui || !inField(p.x, p.y)) continue;
       if (app.phase === "countdown") { skipCountdown(); continue; }
-      down = { x: p.x, y: p.y, lx: p.x, ly: p.y, t: now(), dragging: false };
+      down = { x: p.x, y: p.y, lx: p.x, ly: p.y, t: now(), dragging: false, held: false };
     } else if (p.kind === "move") {
       const prevMove = lastMove;
       lastMove = { x: p.x, y: p.y };
@@ -690,15 +724,21 @@ function pointerInput(wasPlaying: boolean): void {
         if (render.consumeRotationCredit() && app.session && !app.session.paused && app.phase === "active") app.session.dispatch("rotate");
         continue;
       }
+      if (d.held) continue;
       if (now() - d.t <= TAP_MAX_S) tap(p.x, p.y);
+      else if (app.session?.state.surface) selectCube(render.pick(d.x, d.y));
     }
+  }
+  if (wasPlaying && down && !down.dragging && !down.held && app.phase === "active" && !app.modal && app.session?.state.surface && now() - down.t > TAP_MAX_S) {
+    down.held = true;
+    selectCube(render.pick(down.x, down.y));
   }
 }
 function hover(id: string | null): void {
   if (id === app.hovered) return;
   app.hovered = id;
   render.setHover(id);
-  if (id && !app.selected && app.session) render.showPathFor(app.session.state, id);
+  if (!app.selected && app.session && (!app.session.state.surface || !id)) render.showPathFor(app.session.state, id);
 }
 /** main.js handleTap. */
 function tap(x: number, y: number): void {
@@ -707,6 +747,11 @@ function tap(x: number, y: number): void {
   ui.setFocus(null);
   if (id) {
     if (app.grab) { app.grab = false; return; }
+    if (app.session.state.surface) {
+      if (app.selected === id) attemptRelease(id);
+      else selectCube(id);
+      return;
+    }
     selectCube(id);
     attemptRelease(id);
   } else if (settings().dragToggle) {
@@ -759,7 +804,12 @@ function applyLook(): void {
   lookKey = f.level;
   render.applyLook(lookFor(levelSettings(f.level)));
 }
-onStart(() => {
+let loadingProgress: number | null = 0;
+onStart(async () => {
+  setReady(false, { label: "Vanishing Cubes" });
+  await files.fetch(["assets/ui-style.json", ...audio.sfxPaths], ({ loadedBytes, totalBytes }) => {
+    loadingProgress = totalBytes > 0 ? loadedBytes / totalBytes : 1;
+  });
   showCursor();
   setFixedRate(STEP_RATE);
   initStyles();
@@ -774,6 +824,8 @@ onStart(() => {
   });
   gen.warm();
   goTitle();
+  loadingProgress = null;
+  setReady(true);
 });
 onPreferencesChange((p) => render.setReducedMotion(p.reducedMotion));
 platform.onMerged(() => audio.setCaptions(!!settings().captions));
@@ -788,6 +840,7 @@ onResume(() => audio.setSuspended(false));
 let frameDt = 0;
 onUpdate((dt) => {
   frameDt = dt;
+  if (loadingProgress !== null) return;
   applyLook();
   applyTokens(ui.preferences().highContrast);
   audio.update(dt);
@@ -796,6 +849,14 @@ onUpdate((dt) => {
   app.toasts = app.toasts.filter((x) => x.until > t);
 });
 onRender(__l10nRender(() => {
+  if (loadingProgress !== null) {
+    const progress = loadingProgress;
+    ui.place("loading", "center", () => ui.column("loading-content", () => {
+      ui.heading("Vanishing Cubes");
+      ui.progress(progress, 200);
+    }, { spacing: 8, align: "center" }));
+    return;
+  }
   const wasPlaying = (app.phase === "active" || app.phase === "countdown") && !app.modal;
   render.update(frameDt);
   drawScreens();
