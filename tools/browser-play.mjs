@@ -78,12 +78,14 @@ for (const v of views.filter((x) => !process.env.VIEWS || process.env.VIEWS.spli
   /** A press on a widget (or a table target): the mouse on the desktop, a finger on the phones. */
   const press = async (name) => {
     const el = find(name);
-    for (let k = 0; k < 8 && !(await el.count()); k++) { const sx = v.viewport.width / 2, sy = v.viewport.height * 0.75; if (cdp) { await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: sx, y: sy, id: 1 }] }); for (let j = 1; j <= 8; j++) { await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: sx, y: sy - j * 20, id: 1 }] }); await page.waitForTimeout(30); } await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); } else { await page.mouse.move(sx, sy); await page.mouse.wheel(0, 220); } await page.waitForTimeout(250); }
+    await el.waitFor({ timeout: 4000 }).catch(() => {});
+    for (let k = 0; k < 14 && !(await el.count()); k++) { const sx = v.viewport.width / 2, sy = v.viewport.height * 0.85; if (cdp) { await cdp.send('Input.synthesizeScrollGesture', { x: sx, y: sy, yDistance: -160, speed: 400, gestureSourceType: 'touch' }); } else { await page.mouse.move(sx, sy); await page.mouse.wheel(0, 220); } await page.waitForTimeout(250); }
     await el.waitFor({ timeout: 15000 }).catch((e) => { throw new Error('press ' + name + ': ' + e.message.split('\n')[0]); });
     let b = await el.boundingBox();
+    for (let k = 0; k < 10; k++) { await page.waitForTimeout(400); const b2 = await el.boundingBox(); const same = b2 && Math.abs(b2.x - b.x) < 1 && Math.abs(b2.y - b.y) < 1; b = b2 ?? b; if (same) break; }
     for (let k = 0; k < 8 && b.y + b.height > v.viewport.height - 6; k++) {
       const sx = v.viewport.width / 2, sy = v.viewport.height * 0.8;
-      if (cdp) { await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: sx, y: sy, id: 1 }] }); for (let j = 1; j <= 8; j++) { await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: sx, y: sy - j * 20, id: 1 }] }); await page.waitForTimeout(30); } await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); } else { await page.mouse.move(sx, sy); await page.mouse.wheel(0, 220); }
+      if (cdp) { await cdp.send('Input.synthesizeScrollGesture', { x: sx, y: sy, yDistance: -160, speed: 400, gestureSourceType: 'touch' }); } else { await page.mouse.move(sx, sy); await page.mouse.wheel(0, 220); }
       await page.waitForTimeout(300);
       b = await el.boundingBox();
     }
@@ -150,6 +152,7 @@ for (const v of views.filter((x) => !process.env.VIEWS || process.env.VIEWS.spli
       await shot('learn-results');
     } else {
       await press('All modes');
+      if (process.env.DBGP) { await page.waitForTimeout(1500); const bs = await page.getByRole('button').all(); for (const x of bs) console.log('# btn', (await x.innerText().catch(() => '')) || (await x.getAttribute('aria-label')), JSON.stringify(await x.boundingBox())); }
       await press('Practice');
       await press('Easy');
       await find('Pause').waitFor({ timeout: 60000 });
