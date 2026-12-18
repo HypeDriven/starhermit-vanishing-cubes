@@ -82,7 +82,8 @@ for (const v of views.filter((x) => !process.env.VIEWS || process.env.VIEWS.spli
     for (let k = 0; k < 14 && !(await el.count()); k++) { const sx = v.viewport.width / 2, sy = v.viewport.height * 0.85; if (cdp) { await cdp.send('Input.synthesizeScrollGesture', { x: sx, y: sy, yDistance: -160, speed: 400, gestureSourceType: 'touch' }); } else { await page.mouse.move(sx, sy); await page.mouse.wheel(0, 220); } await page.waitForTimeout(250); }
     await el.waitFor({ timeout: 15000 }).catch((e) => { throw new Error('press ' + name + ': ' + e.message.split('\n')[0]); });
     let b = await el.boundingBox();
-    for (let k = 0; k < 10; k++) { await page.waitForTimeout(400); const b2 = await el.boundingBox(); const same = b2 && Math.abs(b2.x - b.x) < 1 && Math.abs(b2.y - b.y) < 1; b = b2 ?? b; if (same) break; }
+    for (let k = 0; k < 10 && !b; k++) { await page.waitForTimeout(400); b = await el.boundingBox(); }
+    for (let k = 0; k < 10; k++) { await page.waitForTimeout(400); const b2 = await el.boundingBox(); const same = b2 && b && Math.abs(b2.x - b.x) < 1 && Math.abs(b2.y - b.y) < 1; b = b2 ?? b; if (same) break; }
     for (let k = 0; k < 8 && b.y + b.height > v.viewport.height - 6; k++) {
       const sx = v.viewport.width / 2, sy = v.viewport.height * 0.8;
       if (cdp) { await cdp.send('Input.synthesizeScrollGesture', { x: sx, y: sy, yDistance: -160, speed: 400, gestureSourceType: 'touch' }); } else { await page.mouse.move(sx, sy); await page.mouse.wheel(0, 220); }
